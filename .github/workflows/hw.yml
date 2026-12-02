@@ -4,6 +4,23 @@ on:
   schedule:
     - cron: "*/5 4-19 * * *"
   workflow_dispatch:
+    inputs:
+      lookback_minutes:
+        description: "Minutes to look back (default 15)"
+        required: false
+        default: "15"
+      max_messages:
+        description: "Group messages to scan (default 100)"
+        required: false
+        default: "100"
+      max_send:
+        description: "Maximum messages to send, 0 = all"
+        required: false
+        default: "0"
+      dry_run:
+        description: "Only classify and count, do not send"
+        type: boolean
+        default: false
 
 concurrency:
   group: hw
@@ -31,4 +48,8 @@ jobs:
           GROUP_ID: ${{ secrets.GROUP_ID }}
           BOT: ${{ secrets.BOT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LOOKBACK_MINUTES: ${{ github.event.inputs.lookback_minutes || '15' }}
+          MAX_MESSAGES: ${{ github.event.inputs.max_messages || '100' }}
+          MAX_SEND: ${{ github.event.inputs.max_send || '0' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python hw.py

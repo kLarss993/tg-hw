@@ -20,8 +20,23 @@ from telethon import TelegramClient
 from telethon.errors import FloodWaitError, RPCError
 from telethon.sessions import StringSession
 
-LOOKBACK_MINUTES = 15
-MAX_MESSAGES = 100
+
+def env_int_default(name, default):
+    try:
+        return int(os.environ.get(name, "").strip())
+    except (TypeError, ValueError):
+        return default
+
+
+LOOKBACK_MINUTES = max(1, env_int_default("LOOKBACK_MINUTES", 15))
+MAX_MESSAGES = max(1, env_int_default("MAX_MESSAGES", 100))
+MAX_SEND = max(0, env_int_default("MAX_SEND", 0))
+DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GEMINI_MAX_CALLS = 15
@@ -60,7 +75,7 @@ def require_env(name):
     return value
 
 
-def env_int(name):
+def require_int(name):
     try:
         return int(require_env(name))
     except ValueError:
@@ -253,10 +268,10 @@ async def find_entity(client, group_id):
 
 
 async def run():
-    api_id = env_int("API_ID")
+    api_id = require_int("API_ID")
     api_hash = require_env("API_HASH")
     session = require_env("SESSION")
-    group_id = env_int("GROUP_ID")
+    group_id = require_int("GROUP_ID")
     bot = require_env("BOT").lstrip("@")
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
 
@@ -264,6 +279,8 @@ async def run():
     counts = {HW: 0, NEWS: 0, SKIP: 0}
     sent = 0
     failed = 0
+    limited = 0
+    would_send = 0
     gemini_calls = 0
     gemini_enabled = bool(gemini_key)
     last_gemini_call = None
@@ -291,6 +308,7 @@ async def run():
         ]
         candidates.sort(key=lambda message: (message.date, message.id))
 
+        pending = []
         for message in candidates:
             text = message.text.strip()
             if not text:
@@ -320,20 +338,29 @@ async def run():
                     label = gemini_label
 
             counts[label] += 1
-            if label == SKIP:
-                continue
+            if label != SKIP:
+                pending.append((label, text))
 
-            if await send_to_bot(client, bot, label, text):
-                sent += 1
-            else:
-                failed += 1
+        if MAX_SEND and len(pending) > MAX_SEND:
+            limited = len(pending) - MAX_SEND
+            pending = pending[-MAX_SEND:]
+
+        if DRY_RUN:
+            would_send = len(pending)
+        else:
+            for label, text in pending:
+                if await send_to_bot(client, bot, label, text):
+                    sent += 1
+                else:
+                    failed += 1
     finally:
         await client.disconnect()
 
+    dry_run_note = f" dry_run=1 would_send={would_send}" if DRY_RUN else ""
     print(
         f"messages={len(candidates)} hw={counts[HW]} news={counts[NEWS]} "
         f"skip={counts[SKIP]} gemini_calls={gemini_calls} "
-        f"sent={sent} failed={failed}",
+        f"sent={sent} failed={failed} limited={limited}{dry_run_note}",
         flush=True,
     )
     return 0
