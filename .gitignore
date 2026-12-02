@@ -1,0 +1,10 @@
+venv/
+.env
+*.session
+widget.js
+login.py
+setup_secrets.sh
+session.txt
+group_id.txt
+__pycache__/
+*.pyc
