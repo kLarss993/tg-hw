@@ -3,7 +3,9 @@
 
 The script is read-only inside the group: it never sends messages, reactions or
 read acknowledgements there. Classified messages are sent to the user's own bot
-as plain text whose first line is #ДЗ or #НОВИНА.
+as plain text whose first line is #ДЗ, #НОВИНА or #ФОТО. Photo captions and
+numeric-only messages are not classified; a photo is reported with a short
+notification instead.
 """
 
 import asyncio
@@ -45,7 +47,10 @@ GEMINI_TIMEOUT_SECONDS = 10
 
 HW = "ДЗ"
 NEWS = "НОВИНА"
+PHOTO = "ФОТО"
 SKIP = "ПРОПУСТИТИ"
+
+NUMERIC_ONLY_RE = re.compile(r"^[\s\d.,:;+\-–—/\\()\[\]{}№#*•]+$")
 
 GEMINI_PROMPT = (
     "Класифікуй повідомлення зі шкільного чату однією міткою: "
@@ -81,6 +86,32 @@ def require_int(name):
     except ValueError:
         print(f"invalid env: {name}", file=sys.stderr)
         raise SystemExit(1)
+
+
+def is_numeric_only(text):
+    """True for messages like '1', '2)', '3-5' or '№ 4' with no words."""
+    return bool(text) and NUMERIC_ONLY_RE.fullmatch(text) is not None
+
+
+def is_photo_message(message):
+    """True for a photo or an image sent as a file."""
+    if getattr(message, "photo", None) is not None:
+        return True
+    document = getattr(message, "document", None)
+    mime_type = getattr(document, "mime_type", "") or ""
+    return mime_type.startswith("image/")
+
+
+def photo_group_key(message):
+    """Albums share grouped_id, so notify once per album."""
+    grouped_id = getattr(message, "grouped_id", None)
+    return grouped_id or f"message:{message.id}"
+
+
+def photo_notification(count):
+    if count == 1:
+        return "📷 У групу скинули фото"
+    return f"📷 У групу скинули {count} фото"
 
 
 def has_word_start(text, stem):
@@ -276,11 +307,12 @@ async def run():
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
 
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=LOOKBACK_MINUTES)
-    counts = {HW: 0, NEWS: 0, SKIP: 0}
+    counts = {HW: 0, NEWS: 0, PHOTO: 0, SKIP: 0}
     sent = 0
     failed = 0
     limited = 0
     would_send = 0
+    numeric_skipped = 0
     gemini_calls = 0
     gemini_enabled = bool(gemini_key)
     last_gemini_call = None
@@ -304,15 +336,35 @@ async def run():
         candidates = [
             message
             for message in messages
-            if message.text and message.date and message.date >= cutoff
+            if message.date
+            and message.date >= cutoff
+            and (message.text or is_photo_message(message))
         ]
         candidates.sort(key=lambda message: (message.date, message.id))
 
-        pending = []
+        photo_counts = {}
+        text_messages = []
         for message in candidates:
+            if is_photo_message(message):
+                key = photo_group_key(message)
+                photo_counts[key] = photo_counts.get(key, 0) + 1
+            elif message.text:
+                text_messages.append(message)
+
+        pending = []
+        for photo_count in photo_counts.values():
+            counts[PHOTO] += 1
+            pending.append((PHOTO, photo_notification(photo_count)))
+
+        for message in text_messages:
             text = message.text.strip()
             if not text:
                 counts[SKIP] += 1
+                continue
+
+            if is_numeric_only(text):
+                counts[SKIP] += 1
+                numeric_skipped += 1
                 continue
 
             label, certain = rule_classify(text)
@@ -359,7 +411,8 @@ async def run():
     dry_run_note = f" dry_run=1 would_send={would_send}" if DRY_RUN else ""
     print(
         f"messages={len(candidates)} hw={counts[HW]} news={counts[NEWS]} "
-        f"skip={counts[SKIP]} gemini_calls={gemini_calls} "
+        f"photo={counts[PHOTO]} skip={counts[SKIP]} "
+        f"numeric_skipped={numeric_skipped} gemini_calls={gemini_calls} "
         f"sent={sent} failed={failed} limited={limited}{dry_run_note}",
         flush=True,
     )
